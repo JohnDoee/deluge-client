@@ -48,7 +48,7 @@ class RemoteException(DelugeClientException):
 
 
 class DelugeRPCClient(object):
-    def __init__(self, host, port, username, password, decode_utf8=False, automatic_reconnect=True, timeout=20):
+    def __init__(self, host, port, username, password, decode_utf8=False, automatic_reconnect=True, timeout=20, force_http=False):
         self.host = host
         self.port = port
         self.username = username
@@ -64,6 +64,7 @@ class DelugeRPCClient(object):
                           'The argument will be removed in a future release where it will be always True', DeprecationWarning)
 
         self.automatic_reconnect = automatic_reconnect
+        self.force_http = force_http
 
         self.request_id = 1
         self.connected = False
@@ -71,18 +72,20 @@ class DelugeRPCClient(object):
         self._create_socket()
 
     def _create_socket(self, ssl_version=None, ciphers=None):
-        # Insecure context without remote certificate verification
-        # This logic is a bit messy to try and support various configurations
-        if ssl_version is not None:
-            ssl_context = ssl.SSLContext(protocol=ssl_version)
-        else:
-            ssl_context = ssl.SSLContext(protocol=ssl.PROTOCOL_TLS_CLIENT)
-        ssl_context.check_hostname = False
-        ssl_context.verify_mode = ssl.CERT_NONE
-        if ciphers:
-            ssl_context.set_ciphers("AES256-SHA")
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if not self.force_http:
+            # Insecure context without remote certificate verification
+            # This logic is a bit messy to try and support various configurations
+            if ssl_version is not None:
+                ssl_context = ssl.SSLContext(protocol=ssl_version)
+            else:
+                ssl_context = ssl.SSLContext(protocol=ssl.PROTOCOL_TLS_CLIENT)
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+            if ciphers:
+                ssl_context.set_ciphers("AES256-SHA")
 
-        self._socket = ssl_context.wrap_socket(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            self._socket = ssl_context.wrap_socket(self._socket)
         self._socket.settimeout(self.timeout)
 
     def connect(self):
