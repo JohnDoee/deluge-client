@@ -48,15 +48,29 @@ class RemoteException(DelugeClientException):
 
 
 class DelugeRPCClient(object):
-    def __init__(self, host, port, username, password, decode_utf8=False, automatic_reconnect=True, timeout=20):
+    def __init__(
+        self,
+        host,
+        port,
+        username,
+        password,
+        decode_utf8=False,
+        automatic_reconnect=True,
+        timeout=20,
+        deluge_version=None,
+        deluge_protocol_version=None,
+    ):
         self.host = host
         self.port = port
         self.username = username
         self.password = password
-        self.deluge_version = None
+        self.deluge_version = deluge_version
         self.timeout = timeout
-        # This is only applicable if deluge_version is 2
-        self.deluge_protocol_version = None
+        # Default protocol version to 1 when Deluge 2 is explicitly requested
+        if self.deluge_version == 2 and deluge_protocol_version is None:
+            self.deluge_protocol_version = 1
+        else:
+            self.deluge_protocol_version = deluge_protocol_version
 
         self.decode_utf8 = decode_utf8
         if not self.decode_utf8:
@@ -129,24 +143,36 @@ class DelugeRPCClient(object):
         if self.deluge_version is not None:
             return
 
-        self._send_call(1, None, 'daemon.info')
-        self._send_call(2, None, 'daemon.info')
+        # Probe Deluge 2.x (protocol 1) first so Deluge 2.2+ does not drop the socket
         self._send_call(2, 1, 'daemon.info')
         result = self._socket.recv(1)
-        if result[:1] == b'D':
-            # This is a protocol deluge 2.0 was using before release
-            self.deluge_version = 2
-            self.deluge_protocol_version = None
-            # If we need the specific version of deluge 2, this is it.
-            daemon_version = self._receive_response(2, None, partial_data=result)
-        elif ord(result[:1]) == 1:
+
+        if result and ord(result[:1]) == 1:
             self.deluge_version = 2
             self.deluge_protocol_version = 1
-            # If we need the specific version of deluge 2, this is it.
-            daemon_version = self._receive_response(2, 1, partial_data=result)
+            self._receive_response(2, 1, partial_data=result)
+            return
+
+        # Reconnect in case the daemon closed the socket on the v2 probe
+        self._socket.close()
+        self._create_socket()
+        self._connect()
+
+        # Fall back to legacy Deluge 2.0 pre-release ('D') and Deluge 1.x probes
+        self._send_call(1, None, 'daemon.info')
+        self._send_call(2, None, 'daemon.info')
+        result = self._socket.recv(1)
+
+        if result[:1] == b'D':
+            self.deluge_version = 2
+            self.deluge_protocol_version = None
+            self._receive_response(2, None, partial_data=result)
+        elif result and ord(result[:1]) == 1:
+            self.deluge_version = 2
+            self.deluge_protocol_version = 1
+            self._receive_response(2, 1, partial_data=result)
         else:
             self.deluge_version = 1
-            # Deluge 1 doesn't recover well from the bad request. Re-connect the socket.
             self._socket.close()
             self._create_socket()
             self._connect()
@@ -312,16 +338,27 @@ class LocalDelugeRPCClient(DelugeRPCClient):
         username='',
         password='',
         decode_utf8=True,
-        automatic_reconnect=True
+        automatic_reconnect=True,
+        timeout=20,
+        deluge_version=None,
+        deluge_protocol_version=None,
     ):
         if (
-            host in ('localhost', '127.0.0.1', '::1') and
-            not username and not password
+            host in ('localhost', '127.0.0.1', '::1')
+            and not username
+            and not password
         ):
             username, password = self._get_local_auth()
-
         super(LocalDelugeRPCClient, self).__init__(
-            host, port, username, password, decode_utf8, automatic_reconnect
+            host,
+            port,
+            username,
+            password,
+            decode_utf8,
+            automatic_reconnect,
+            timeout,
+            deluge_version,
+            deluge_protocol_version,
         )
 
     def _cache_thread_local(func):
